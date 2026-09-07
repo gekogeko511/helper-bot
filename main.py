@@ -4,7 +4,7 @@ from threading import Thread
 import telebot
 from telebot import types
 
-TOKEN = "8759266818:AAGheOE74Ivzh2-RbKlDB2VuWAES4TPQ"
+TOKEN = "8759266818:AAHO_lgVAjXrlMPUr_gt40s_2B_sE5konek"
 bot = telebot.TeleBot(TOKEN)
 
 # خادم Flask لإبقاء البوت مستيقظاً على Render 24/7
