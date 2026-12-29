@@ -1,0 +1,81 @@
+
+name: OneGlass APK to Full Smali Project
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "OneGlass-10.60.apk"
+      - ".github/workflows/decompile.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  decompile:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Apktool
+        run: |
+          wget -O apktool.jar \
+            https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
+          sudo mv apktool.jar /usr/local/bin/apktool.jar
+
+          printf '#!/bin/sh\njava -jar /usr/local/bin/apktool.jar "$@"\n' \
+            | sudo tee /usr/local/bin/apktool
+          sudo chmod +x /usr/local/bin/apktool
+
+      - name: Verify APK
+        run: |
+          test -f OneGlass-10.60.apk
+          unzip -t OneGlass-10.60.apk
+
+      - name: Decode Complete APK
+        run: |
+          apktool d -f OneGlass-10.60.apk \
+            -o OneGlass-Source
+
+      - name: Verify Decompiled Project
+        run: |
+          test -f OneGlass-Source/AndroidManifest.xml
+          test -d OneGlass-Source/res
+          test -d OneGlass-Source/smali || \
+            test -d OneGlass-Source/smali_classes2
+
+          echo "Decoded project structure:"
+          find OneGlass-Source -maxdepth 2 -type d
+
+      - name: Rebuild APK Test
+        continue-on-error: true
+        run: |
+          apktool b OneGlass-Source \
+            -o OneGlass-Rebuilt.apk
+
+      - name: Package Full Source Project
+        run: |
+          zip -qr OneGlass-Full-Source.zip OneGlass-Source
+
+      - name: Upload Decompiled Project
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneGlass-Full-Smali-Source
+          path: OneGlass-Full-Source.zip
+          retention-days: 90
+
+      - name: Upload Rebuilt APK
+        if: hashFiles('OneGlass-Rebuilt.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneGlass-Rebuilt-APK
+          path: OneGlass-Rebuilt.apk
+          retention-days: 90
