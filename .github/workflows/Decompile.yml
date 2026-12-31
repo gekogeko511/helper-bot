@@ -1,81 +1,72 @@
-
-name: OneGlass APK to Full Smali Project
-
+name: Build KADRINA
 on:
   workflow_dispatch:
   push:
-    paths:
-      - "OneGlass-10.60.apk"
-      - ".github/workflows/decompile.yml"
-
+    branches: [main, master]
 permissions:
   contents: read
-
+defaults:
+  run:
+    shell: bash
 jobs:
-  decompile:
-    runs-on: ubuntu-latest
-
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - name: Unzip project
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          [ ${#zips[@]} -eq 1 ] || { echo "::error::Keep exactly one zip file in the repository"; exit 1; }
+          unzip -q "${zips[0]}" -d "$RUNNER_TEMP/src"
+          settings=$(find "$RUNNER_TEMP/src" -name settings.gradle.kts -print -quit)
+          [ -n "$settings" ] || { echo "::error::settings.gradle.kts not found in the zip"; exit 1; }
+          echo "PROJECT=$(dirname "$settings")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
-      - name: Install Apktool
-        run: |
-          wget -O apktool.jar \
-            https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
-          sudo mv apktool.jar /usr/local/bin/apktool.jar
-
-          printf '#!/bin/sh\njava -jar /usr/local/bin/apktool.jar "$@"\n' \
-            | sudo tee /usr/local/bin/apktool
-          sudo chmod +x /usr/local/bin/apktool
-
-      - name: Verify APK
-        run: |
-          test -f OneGlass-10.60.apk
-          unzip -t OneGlass-10.60.apk
-
-      - name: Decode Complete APK
-        run: |
-          apktool d -f OneGlass-10.60.apk \
-            -o OneGlass-Source
-
-      - name: Verify Decompiled Project
-        run: |
-          test -f OneGlass-Source/AndroidManifest.xml
-          test -d OneGlass-Source/res
-          test -d OneGlass-Source/smali || \
-            test -d OneGlass-Source/smali_classes2
-
-          echo "Decoded project structure:"
-          find OneGlass-Source -maxdepth 2 -type d
-
-      - name: Rebuild APK Test
-        continue-on-error: true
-        run: |
-          apktool b OneGlass-Source \
-            -o OneGlass-Rebuilt.apk
-
-      - name: Package Full Source Project
-        run: |
-          zip -qr OneGlass-Full-Source.zip OneGlass-Source
-
-      - name: Upload Decompiled Project
-        uses: actions/upload-artifact@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          name: OneGlass-Full-Smali-Source
-          path: OneGlass-Full-Source.zip
-          retention-days: 90
+          gradle-version: 8.10.2
 
-      - name: Upload Rebuilt APK
-        if: hashFiles('OneGlass-Rebuilt.apk') != ''
-        uses: actions/upload-artifact@v4
+      - name: Install Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build debug APK
+        run: gradle -p "$PROJECT" assembleDebug --continue --stacktrace 2>&1 | tee build.log
+
+      - name: Unit tests
+        run: gradle -p "$PROJECT" testDebugUnitTest --continue --stacktrace 2>&1 | tee -a build.log
+
+      - name: Build release APK and AAB (unsigned)
+        run: gradle -p "$PROJECT" assembleRelease bundleRelease --stacktrace 2>&1 | tee -a build.log
+
+      - name: Show errors
+        if: failure()
+        run: |
+          {
+            echo '```'
+            grep -E '^e: |error:|FAILED|What went wrong' -A2 build.log | head -150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: OneGlass-Rebuilt-APK
-          path: OneGlass-Rebuilt.apk
-          retention-days: 90
+          name: kadrina-apk
+          path: |
+            ${{ env.PROJECT }}/app/build/outputs/apk/**/*.apk
+            ${{ env.PROJECT }}/app/build/outputs/bundle/**/*.aab
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
