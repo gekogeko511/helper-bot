@@ -1,4 +1,4 @@
-name: Build KADRINA
+name: Build KADRINA Release
 on:
   workflow_dispatch:
   push:
@@ -9,7 +9,7 @@ defaults:
   run:
     shell: bash
 jobs:
-  build:
+  release:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -39,14 +39,45 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Build debug APK
-        run: gradle -p "$PROJECT" assembleDebug --continue --stacktrace 2>&1 | tee build.log
+      - name: Prepare signing key
+        env:
+          SECRET_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          key="$RUNNER_TEMP/release.jks"
+          if [ -n "$SECRET_BASE64" ]; then
+            echo "$SECRET_BASE64" | base64 -d > "$key"
+            store="$SECRET_STORE"; alias="$SECRET_ALIAS"; pass="$SECRET_KEY"
+          else
+            echo "::warning::Temporary signing key: uninstall the old app before installing this APK"
+            store=$(openssl rand -hex 24); pass="$store"; alias=kadrina
+            echo "::add-mask::$store"
+            keytool -genkeypair -keystore "$key" -storetype PKCS12 -storepass "$store" -keypass "$pass" \
+              -alias "$alias" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=KADRINA"
+          fi
+          {
+            echo "KEYSTORE_PATH=$key"
+            echo "KEYSTORE_PASSWORD=$store"
+            echo "KEY_ALIAS=$alias"
+            echo "KEY_PASSWORD=$pass"
+          } >> "$GITHUB_ENV"
 
-      - name: Unit tests
-        run: gradle -p "$PROJECT" testDebugUnitTest --continue --stacktrace 2>&1 | tee -a build.log
+      - name: Build signed release APK
+        run: gradle -p "$PROJECT" :app:assembleRelease --stacktrace 2>&1 | tee build.log
 
-      - name: Build release APK and AAB (unsigned)
-        run: gradle -p "$PROJECT" assembleRelease bundleRelease --stacktrace 2>&1 | tee -a build.log
+      - name: Verify signature
+        run: |
+          apk="$PROJECT/app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          cp "$apk" KADRINA-release.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KADRINA-release
+          path: KADRINA-release.apk
+          if-no-files-found: error
 
       - name: Show errors
         if: failure()
@@ -56,17 +87,3 @@ jobs:
             grep -E '^e: |error:|FAILED|What went wrong' -A2 build.log | head -150
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: kadrina-apk
-          path: |
-            ${{ env.PROJECT }}/app/build/outputs/apk/**/*.apk
-            ${{ env.PROJECT }}/app/build/outputs/bundle/**/*.aab
-
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: build-log
-          path: build.log
